@@ -1,0 +1,19 @@
+# Dependencies — reinstalled during build
+node_modules
+
+# Environment — never bake secrets into the image.
+# Pass these at runtime via docker run --env-file or compose secrets.
+.env
+
+# Session data — lives in a volume, not the image
+sessions
+
+# Dev tooling
+.git
+.gitignore
+.github
+*.md
+
+# OS noise
+.DS_Store
+Thumbs.db

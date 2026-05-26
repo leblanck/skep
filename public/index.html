@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Skep</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@300;400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+<header>
+  <div class="wordmark">Skep</div>
+  <h1>One search across<br><span>all your files</span></h1>
+
+  <div class="providers-label">Connected Providers</div>
+  <div class="providers" id="providers">
+    <!-- injected by JS -->
+  </div>
+</header>
+
+<div class="search-wrap">
+  <div class="search-box">
+    <input id="search-input" type="text" placeholder="search your hive..." autocomplete="off" />
+    <button id="search-btn">Search</button>
+  </div>
+
+  <div id="results-area"></div>
+</div>
+
+<script>
+// ── State ──────────────────────────────────────────────────────
+const PROVIDERS = {
+  google:   { label: "Google Drive", abbr: "GD",  color: "google"   },
+  dropbox:  { label: "Dropbox",      abbr: "DBX", color: "dropbox"  },
+  onedrive: { label: "OneDrive",     abbr: "OD",  color: "onedrive" },
+  box:      { label: "Box",          abbr: "BOX", color: "box"      },
+};
+
+let status       = { google: false, dropbox: false, onedrive: false, box: false };
+let allResults   = [];   // full unfiltered result set from last search
+let activeFilter = null; // null = show all, or "google" / "dropbox" / "onedrive"
+
+// ── Init ───────────────────────────────────────────────────────
+async function init() {
+  // Check for URL messages from OAuth redirects
+  const params = new URLSearchParams(location.search);
+  if (params.has("connected") || params.has("error")) {
+    history.replaceState({}, "", "/");
+  }
+
+  await loadStatus();
+  renderProviders();
+
+  // Pre-fill search if coming back from OAuth
+  const prev = sessionStorage.getItem("pendingSearch");
+  if (prev) {
+    document.getElementById("search-input").value = prev;
+    sessionStorage.removeItem("pendingSearch");
+  }
+}
+
+async function loadStatus() {
+  const res = await fetch("/api/status", { credentials: "include" });
+  status = await res.json();
+}
+
+// ── Render providers ───────────────────────────────────────────
+function renderProviders() {
+  const wrap = document.getElementById("providers");
+  wrap.innerHTML = "";
+
+  for (const [id, info] of Object.entries(PROVIDERS)) {
+    const connected = status[id];
+    const btn = document.createElement("div");
+    btn.className = `provider-btn ${connected ? "connected" : ""}`;
+
+    if (connected) {
+      btn.innerHTML = `
+        <span class="dot"></span>
+        ${info.label}
+        <button class="disconnect" data-provider="${id}" title="Disconnect">✕</button>
+      `;
+      btn.querySelector(".disconnect").addEventListener("click", (e) => {
+        e.stopPropagation();
+        disconnect(id);
+      });
+    } else {
+      btn.innerHTML = `<span class="dot"></span> Connect ${info.label}`;
+      btn.style.cursor = "pointer";
+      btn.addEventListener("click", () => {
+        sessionStorage.setItem("pendingSearch", document.getElementById("search-input").value);
+        location.href = `/auth/${id}`;
+      });
+    }
+
+    wrap.appendChild(btn);
+  }
+}
+
+async function disconnect(provider) {
+  await fetch(`/api/disconnect/${provider}`, { method: "POST", credentials: "include" });
+  status[provider] = false;
+  renderProviders();
+}
+
+// ── Search ─────────────────────────────────────────────────────
+const input = document.getElementById("search-input");
+const btn   = document.getElementById("search-btn");
+const area  = document.getElementById("results-area");
+
+btn.addEventListener("click", runSearch);
+input.addEventListener("keydown", (e) => { if (e.key === "Enter") runSearch(); });
+
+async function runSearch() {
+  const q = input.value.trim();
+  if (!q) return;
+
+  const anyConnected = Object.values(status).some(Boolean);
+  if (!anyConnected) {
+    area.innerHTML = `<div class="state-msg"><span class="icon">🔌</span>Connect at least one provider above to search.</div>`;
+    return;
+  }
+
+  area.innerHTML = `<div class="spinner"></div>`;
+  btn.disabled = true;
+
+  try {
+    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { credentials: "include" });
+    const { results, message, errors } = await res.json();
+    allResults   = results || [];
+    activeFilter = null;
+    renderFilterBar(q);
+    renderList(q, message);
+    renderErrorBanner(errors);
+  } catch {
+    area.innerHTML = `<div class="state-msg"><span class="icon">⚠️</span>Something went wrong. Is the server running?</div>`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// ── Error banner ───────────────────────────────────────────────
+function renderErrorBanner(errors) {
+  const existing = document.getElementById("error-banner");
+  if (existing) existing.remove();
+  if (!errors || errors.length === 0) return;
+
+  const names = errors.map(id => PROVIDERS[id]?.label || id).join(", ");
+  const banner = document.createElement("div");
+  banner.id = "error-banner";
+  banner.className = "error-banner";
+  banner.innerHTML = `⚠ <span><strong>${names}</strong> returned an error during search. Check your server console for details — it may be a permissions issue with your app configuration.</span>`;
+  area.before(banner);
+}
+
+function getExt(name, mimeType) {
+  // Try filename extension first
+  const parts = name.split(".");
+  if (parts.length > 1) return parts.pop().toLowerCase();
+  // Fall back to mime type
+  const mimeMap = {
+    "application/pdf": "pdf",
+    "application/vnd.google-apps.document": "gdoc",
+    "application/vnd.google-apps.spreadsheet": "gsheet",
+    "application/vnd.google-apps.presentation": "gslides",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "text/plain": "txt",
+    "video/mp4": "mp4",
+  };
+  return mimeMap[mimeType] || "file";
+}
+
+// ── Filter bar ─────────────────────────────────────────────────
+function renderFilterBar(q) {
+  // Remove old filter bar if present
+  const old = document.getElementById("filter-bar");
+  if (old) old.remove();
+
+  if (allResults.length === 0) return;
+
+  // Count results per provider
+  const counts = {};
+  for (const r of allResults) {
+    counts[r.provider] = (counts[r.provider] || 0) + 1;
+  }
+
+  // Only show chips for providers that actually returned results
+  const presentProviders = Object.keys(counts);
+  if (presentProviders.length < 2) return; // no point filtering if only one provider
+
+  const bar = document.createElement("div");
+  bar.className = "filter-bar";
+  bar.id = "filter-bar";
+
+  const label = document.createElement("span");
+  label.className = "filter-label";
+  label.textContent = "Filter";
+  bar.appendChild(label);
+
+  // "All" chip
+  const allChip = document.createElement("div");
+  allChip.className = `filter-chip ${activeFilter === null ? "active" : ""}`;
+  allChip.innerHTML = `All <span class="chip-count">${allResults.length}</span>`;
+  allChip.addEventListener("click", () => {
+    activeFilter = null;
+    renderFilterBar(q);
+    renderList(q);
+  });
+  bar.appendChild(allChip);
+
+  // Per-provider chips
+  for (const id of presentProviders) {
+    const info  = PROVIDERS[id];
+    const chip  = document.createElement("div");
+    const isActive = activeFilter === id;
+    chip.className = `filter-chip ${info.color} ${isActive ? "active" : ""}`;
+
+    // Colored dot matching provider color
+    const dotColors = { google: "#34a853", dropbox: "#0061ff", onedrive: "#d83b01", box: "#0061d9" };
+    chip.innerHTML = `
+      <span class="chip-dot" style="background:${dotColors[id]}"></span>
+      ${info.label}
+      <span class="chip-count">${counts[id]}</span>
+    `;
+    chip.addEventListener("click", () => {
+      activeFilter = isActive ? null : id; // clicking active filter toggles it off
+      renderFilterBar(q);
+      renderList(q);
+    });
+    bar.appendChild(chip);
+  }
+
+  // Insert the filter bar right before results-area
+  area.before(bar);
+}
+
+// ── Results list ───────────────────────────────────────────────
+function renderList(q, message) {
+  const filtered = activeFilter
+    ? allResults.filter(r => r.provider === activeFilter)
+    : allResults;
+
+  if (!filtered || filtered.length === 0) {
+    area.innerHTML = `<div class="state-msg"><span class="icon">🔍</span>${message || `No files found matching <strong>"${q}"</strong>`}</div>`;
+    return;
+  }
+
+  const meta = document.createElement("div");
+  meta.className = "results-meta";
+  const total = allResults.length;
+  const showing = filtered.length;
+  meta.textContent = activeFilter
+    ? `Showing ${showing} of ${total} result${total !== 1 ? "s" : ""} for "${q}"`
+    : `${total} result${total !== 1 ? "s" : ""} for "${q}"`;
+
+  const list = document.createElement("div");
+  list.className = "results-list";
+
+  filtered.forEach((r, i) => {
+    const info = PROVIDERS[r.provider];
+    const ext  = getExt(r.name, r.type);
+
+    const item = document.createElement("a");
+    item.className = "result-item";
+    item.href = r.link;
+    item.target = "_blank";
+    item.rel = "noopener noreferrer";
+    item.style.animationDelay = `${i * 30}ms`;
+
+    item.innerHTML = `
+      <div class="result-icon ${info.color}">${info.abbr}</div>
+      <div class="result-info">
+        <div class="result-name">${escHtml(r.name)}</div>
+        <div class="result-meta">
+          <span class="result-ext">${ext}</span>
+          <span class="result-provider">${info.label}</span>
+        </div>
+      </div>
+      <span class="result-open">Open ↗</span>
+    `;
+
+    list.appendChild(item);
+  });
+
+  area.innerHTML = "";
+  area.appendChild(meta);
+  area.appendChild(list);
+}
+
+function escHtml(s) {
+  return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+}
+
+init();
+</script>
+<footer>
+  <span class="footer-copy">© <span id="year"></span> Skep</span>
+  <span class="footer-made">Made in Maine with &lt;3 by <a href="https://leblanc.sh" target="_blank" rel="noopener noreferrer">LeBlanc Engineering</a></span>
+</footer>
+
+<script>document.getElementById("year").textContent = new Date().getFullYear();</script>
+</body>
+</html>

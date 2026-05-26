@@ -1,0 +1,45 @@
+services:
+
+  # ── Skep app ──────────────────────────────────────────────────
+  skep:
+    build: .
+    restart: unless-stopped
+    # Never expose port 3000 to the internet directly —
+    # Caddy is the only thing that should talk to Skep.
+    expose:
+      - "3000"
+    env_file:
+      # Your .env file lives on the server, never in the image.
+      # Copy it to the server manually or via scp before first run.
+      - .env
+    volumes:
+      # Sessions are persisted here so tokens survive restarts.
+      # Create this directory on your server before first run:
+      #   mkdir -p /srv/skep/sessions
+      - /srv/skep/sessions:/app/sessions
+    networks:
+      - skep-net
+
+  # ── Caddy reverse proxy ───────────────────────────────────────
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"    # HTTP — Caddy redirects this to HTTPS automatically
+      - "443:443"  # HTTPS
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Caddy stores SSL certificates here — must persist across restarts
+      # or it will hit Let's Encrypt rate limits re-requesting certs.
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - skep-net
+
+networks:
+  skep-net:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:
