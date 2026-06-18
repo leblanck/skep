@@ -4,6 +4,8 @@ A lightweight self-hosted web app that lets you search for files across all your
 
 **Supported providers:** Google Drive, Dropbox, OneDrive, Box
 
+![screenshot](/assets/screenshot.png)
+
 ---
 
 ## Project Structure

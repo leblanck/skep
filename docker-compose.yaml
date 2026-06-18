@@ -2,7 +2,9 @@ services:
 
   # ── Skep app ──────────────────────────────────────────────────
   skep:
-    build: .
+    # Image is built and pushed by GitHub Actions on every push to main.
+    # Replace 'your-github-username' with your actual GitHub username.
+    image: ghcr.io/your-github-username/skep:latest
     restart: unless-stopped
     # Never expose port 3000 to the internet directly —
     # Caddy is the only thing that should talk to Skep.
